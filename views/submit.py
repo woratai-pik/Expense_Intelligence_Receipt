@@ -115,6 +115,16 @@ def render():
             cat = st.selectbox("หมวดค่าใช้จ่าย (เบิกค่าอะไร) *", [""] + cats, index=(cats.index(sug) + 1) if sug else 0, key=f"{kp}-cat")
             if sug:
                 st.caption(f"ระบบเสนอ: {sug} ({why}) — ต้องยืนยัน")
+            trip = {}
+            for xk, xl, kind in claim.extra_fields(cat):
+                wk = f"{kp}-x-{xk}"
+                if kind == "date":
+                    d = st.date_input(xl + " *", value=None, key=wk, format="YYYY-MM-DD")
+                    trip[xk] = d.isoformat() if d else ""
+                elif kind == "province":
+                    trip[xk] = st.selectbox(xl + " *", [""] + claim.PROVINCES, key=wk)
+                else:
+                    trip[xk] = st.text_input(xl + " *", key=wk).strip()
             purpose = st.text_input("รายละเอียด/วัตถุประสงค์การเบิก", key=f"{kp}-purpose")
             claimed = claim.parse_money(st.text_input("ยอดที่ขอเบิก (บาท) *", key=f"{kp}-claimed", placeholder="กรอกยอดที่ต้องการเบิก"))
 
@@ -145,9 +155,12 @@ def render():
         if dup_db:
             st.error(f"ใบนี้เคยถูกส่งเบิกแล้ว ({dup_db}) ส่งซ้ำไม่ได้")
             continue
-        can = bool(confirmed and cat and claimed is not None and total is not None and not dup_here)
+        miss_x = claim.missing_extra(cat, trip)
+        can = bool(confirmed and cat and claimed is not None and total is not None and not dup_here and not miss_x)
         if not can:
             st.caption("ต้องเลือกหมวด กรอกยอดที่ขอเบิก และติ๊กยืนยันว่าตรวจกับต้นฉบับแล้ว จึงจะส่งคำขอได้")
+            if cat and miss_x:
+                st.caption("ต้องกรอกเพิ่มสำหรับหมวดนี้: " + ", ".join(miss_x))
         if st.button("ส่งคำขอถึงฝ่ายบัญชี", type="primary", key=f"{kp}-send", disabled=not can):
             row = {"seller_name": edits["seller_name"], "seller_tax_id": edits["seller_tax_id"], "document_no": edits["document_no"], "issue_date": edits["issue_date"],
                    "category": cat, "purpose": purpose, "claimed": f"{claimed:.2f}", "receipt_total": f"{total:.2f}", "vat": edits["vat_amount"],
@@ -155,6 +168,7 @@ def render():
             ex2["outcome"] = outcome.assess(ex2, val, res.get("text", ""), duplicate=dup_here or bool(dup_db), category=cat)
             ex2["edited_fields"] = [k for k, _ in EDIT_FIELDS if str(edits[k]).strip() != str(F.get(k, {}).get("value", "")).strip()]
             ex2["elapsed_s"] = res.get("elapsed_s")
+            ex2["trip"] = {k: v for k, v in trip.items() if v}
             _, code = db.create_claim(conn, user, None, data, f.name, row, ex2, stt["reasons"], None)
             ss["sent"][h] = code
             st.rerun()

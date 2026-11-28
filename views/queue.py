@@ -1,7 +1,7 @@
 """ฝ่ายบัญชี: ดูคำขอเบิกทั้งหมด กรอง ตรวจ อนุมัติ/ส่งกลับ/ปฏิเสธ ส่งออก CSV"""
 import io, csv, json, os
 import streamlit as st
-from receipt_reader import db
+from receipt_reader import claim, db
 import ui
 
 ss = st.session_state
@@ -125,7 +125,7 @@ def render():
     with right:
         st.table({"รายการ": ["ผู้ขอเบิก", "วันที่ส่ง", "ผู้ขาย (เลขผู้เสียภาษี)", "เลขที่เอกสาร / วันที่", "หมวด / วัตถุประสงค์", "ยอดที่ขอเบิก", "ยอดรวมในใบเสร็จ", "ผลต่าง", "VAT"],
                   "ข้อมูล": [f"{r['claimant']} · {r['dept']}", r["created_at"][:16], f"{r['seller_name']} ({r['seller_tax_id'] or '-'})", f"{r['document_no']} / {r['issue_date']}",
-                             f"{r['category']} · {r['purpose'] or '-'}", r["claimed"], r["receipt_total"], r["diff"], r["vat"] or "-"]})
+                             " · ".join(x for x in (r["category"], claim.trip_text(_ex(r).get("trip")), r["purpose"] or "-") if x), r["claimed"], r["receipt_total"], r["diff"], r["vat"] or "-"]})
         fl = _flags(r)
         if r["sys_code"] == "READY":
             st.success("ระบบตรวจอัตโนมัติ: ยอดตรง ไม่พบธงเตือน (ยังต้องให้คนตัดสินใจ)")

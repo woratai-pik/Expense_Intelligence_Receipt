@@ -12,6 +12,25 @@ def edit_dialog(r):
     st.caption(f"{r['code']} · {r['seller_name']} · ยอดในใบเสร็จ {r['receipt_total']} บาท")
     cats = list(claim.categories()) + ["อื่น ๆ (ระบุในรายละเอียด)"]
     cat = st.selectbox("หมวดค่าใช้จ่าย *", [""] + cats, index=(cats.index(r["category"]) + 1) if r["category"] in cats else 0)
+    import json, datetime
+    try:
+        old = json.loads(r["extracted"] or "{}").get("trip", {})
+    except Exception:
+        old = {}
+    trip = {}
+    for xk, xl, kind in claim.extra_fields(cat):
+        if kind == "date":
+            try:
+                dv = datetime.date.fromisoformat(old.get(xk, ""))
+            except ValueError:
+                dv = None
+            d = st.date_input(xl + " *", value=dv, key=f"x-{xk}", format="YYYY-MM-DD")
+            trip[xk] = d.isoformat() if d else ""
+        elif kind == "province":
+            opts = [""] + claim.PROVINCES
+            trip[xk] = st.selectbox(xl + " *", opts, index=opts.index(old.get(xk)) if old.get(xk) in opts else 0, key=f"x-{xk}")
+        else:
+            trip[xk] = st.text_input(xl + " *", value=old.get(xk, ""), key=f"x-{xk}").strip()
     purpose = st.text_input("รายละเอียด/วัตถุประสงค์การเบิก", value=r["purpose"] or "")
     claimed = st.text_input("ยอดที่ขอเบิก (บาท) *", value=r["claimed"] or "")
     note = st.text_area("ข้อความถึงฝ่ายบัญชี (ชี้แจงสิ่งที่แก้)", placeholder="เช่น ใบเสร็จถูกต้อง ตัวเลขตรงตามต้นฉบับ")
@@ -19,7 +38,10 @@ def edit_dialog(r):
     if st.button("ส่งให้ฝ่ายบัญชีตรวจใหม่", type="primary"):
         c = db.connect()
         try:
-            db.resubmit(c, r["id"], ss["user"], cat, purpose, claimed, note)
+            mx = claim.missing_extra(cat, trip)
+            if mx:
+                raise ValueError("ต้องกรอกเพิ่มสำหรับหมวดนี้: " + ", ".join(mx))
+            db.resubmit(c, r["id"], ss["user"], cat, purpose, claimed, note, trip=trip)
         except ValueError as e:
             st.error(str(e)); c.close(); return
         c.close()
