@@ -119,7 +119,9 @@ def amount_for(lines, patterns, summary_only=False, avoid=None):
                 if not nums and i + 1 < len(lines):
                     if summary_only and _QTY_ROW.match(lines[i + 1]):
                         continue
-                    nums = re.findall(NUM, lines[i + 1])
+                    nxt = lines[i + 1]
+                    # ใช้บรรทัดถัดไปเฉพาะเมื่อเป็นแถวตัวเลขล้วน (ฟอร์มตาราง) ไม่ใช่แถวอื่นที่มีป้ายของมันเอง เช่น 'Total Paid 1,382.31'
+                    nums = [] if re.search(r"[A-Za-z\u0e01-\u0e5b]{3,}", re.sub(r"บาท|thb", "", nxt, flags=re.I)) else re.findall(NUM, nxt)
                     if nums:
                         return money(nums[-1]), l + " | " + lines[i + 1]
                 if nums:
@@ -191,7 +193,7 @@ def extract(text, header_text=""):
     labels = _labels(doc_type)
     # เลขที่เอกสาร
     for p in labels["document_no"]:
-        m = re.search(p + r"\s*[:：.]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t, re.I)
+        m = re.search(p + r"[\s.)]*[:：|]?[\s|]*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t, re.I)
         if m:
             put("document_no", m[m.lastindex]); break
     m = re.search(r"อ้างถึงใบกำกับภาษีเลขที่\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t)
@@ -228,6 +230,13 @@ def extract(text, header_text=""):
             continue
         v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม(?!\s*(?:ภาษี|vat))|total(?!\s*vat)" if key == "vat_amount" else None))
         put(key, str(v) if v is not None else None, raw=raw)
+    # ส่วนลด: ถ้ามีบรรทัด 'ยอดหลังหักส่วนลด' ใช้ตรวจ/แก้ค่าส่วนลดที่ OCR อาจอ่านผิด (เช่น -25.00 อ่านเป็น 228.00)
+    aft, _ = amount_for(lines, [r"หลังหัก", r"after\s*discount"])
+    if aft is not None and "subtotal" in F and "discount_amount" in F:
+        sub_v, dis_v = money(F["subtotal"]["value"]), money(F["discount_amount"]["value"])
+        if sub_v is not None and dis_v is not None and abs(abs(dis_v) - (sub_v - aft)) > Decimal("0.01") and Decimal("0") < sub_v - aft < sub_v:
+            out["warnings"].append(f"ส่วนลดที่อ่านได้ {dis_v} ไม่ตรงกับ (รวมเป็นเงิน − ยอดหลังหักส่วนลด) ใช้ค่าที่คำนวณได้ {sub_v - aft} กรุณาตรวจกับต้นฉบับ")
+            put("discount_amount", str(sub_v - aft), raw="คำนวณจากยอดหลังหักส่วนลด")
     m = re.search(r"(?:vat|ภาษีมูลค่าเพิ่ม)[^\n]*?(\d{1,2}(?:\.\d+)?)\s*%", t, re.I)
     if m:
         put("vat_rate_on_document", m[1], raw=m[0])
@@ -263,7 +272,7 @@ def extract(text, header_text=""):
                 # รูปแบบ POS: ชื่อสินค้าอยู่บรรทัดก่อนหน้า, บรรทัดนี้คือ "จำนวน x ราคา  ยอด"
                 desc, qty, unit = lines[i - 1].strip(" -:."), Decimal(mline[1]), money(mline[2])
             else:
-                mq = re.search(r"\s(\d+(?:\.\d+)?)\s*[xX×%*]?\s+" + NUM, l) if unit is not None else None
+                mq = re.search(r"\s(\d+\.\d{3}|\d+(?:\.\d+)?)\s*[xX×%*]?\s+" + NUM + r"(?!\d)", l) if unit is not None else None
                 qty = Decimal(mq[1]) if mq else None
                 desc = l[:mq.start()] if mq else re.split(NUM, l)[0]
                 desc = re.sub(r"^\s*\d+[.)]?\s+", "", desc).strip(" -:.")
