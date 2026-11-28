@@ -240,6 +240,15 @@ def extract(text, header_text=""):
     m = re.search(r"(?:vat|ภาษีมูลค่าเพิ่ม)[^\n]*?(\d{1,2}(?:\.\d+)?)\s*%", t, re.I)
     if m:
         put("vat_rate_on_document", m[1], raw=m[0])
+        # OCR มักอ่าน '7%' เป็น '1%' หรือ '71%' ถ้าอัตราที่อ่านได้ไม่ใช่ 0/7 แต่ยอด VAT ตรงกับ 7% ของยอดก่อนภาษีพอดี ให้ถือว่าเป็น 7%
+        try:
+            rate_v = Decimal(m[1])
+            if rate_v not in (Decimal(0), Decimal(7)) and "subtotal" in F and "vat_amount" in F:
+                sub_v, vat_v = money(F["subtotal"]["value"]), money(F["vat_amount"]["value"])
+                if sub_v and vat_v is not None and abs(vat_v - sub_v * Decimal("0.07")) <= Decimal("0.05"):
+                    put("vat_rate_on_document", "7", raw=f"OCR อ่านอัตรา '{m[1]}%' ไม่ชัด ยอด VAT ตรงกับ 7% ของยอดก่อนภาษี")
+        except (InvalidOperation, TypeError):
+            pass
     if re.search(cfg["vat_included_pattern"], t, re.I):
         put("vat_included", "yes", raw="พบข้อความระบุว่าราคารวม VAT")
 
@@ -281,4 +290,20 @@ def extract(text, header_text=""):
                     out["warnings"].append(f"รายการ '{desc}': qty×unit_price ไม่เท่ายอด")
                 out["line_items"].append({"description": desc, "qty": str(qty) if qty is not None else None,
                                           "unit_price": str(unit) if unit is not None else None, "line_amount": str(amt)})
+    # ยอดรายการที่ OCR อ่านผิด: ถ้าผลรวมรายการไม่ตรง subtotal แต่แก้ 1 รายการเป็น จำนวน×ราคา แล้วผลรวมตรงพอดี ให้แก้และแจ้งไว้
+    if "subtotal" in F and len(out["line_items"]) >= 2:
+        sub_v = money(F["subtotal"]["value"])
+        try:
+            amts = [Decimal(i["line_amount"]) for i in out["line_items"]]
+            if sub_v is not None and abs(sum(amts) - sub_v) > Decimal("0.05"):
+                for k, it in enumerate(out["line_items"]):
+                    if it.get("qty") and it.get("unit_price"):
+                        calc = (Decimal(it["qty"]) * Decimal(it["unit_price"])).quantize(Decimal("0.01"))
+                        if abs(calc - amts[k]) > Decimal("0.05") and abs(sum(amts) - amts[k] + calc - sub_v) <= Decimal("0.05"):
+                            out["warnings"] = [w for w in out["warnings"] if f"'{it['description']}'" not in w]
+                            out["warnings"].append(f"รายการ '{it['description']}': OCR อ่านยอด {amts[k]} แต่ จำนวน×ราคา = {calc} และทำให้ผลรวมตรง subtotal จึงใช้ {calc} (ตรวจกับต้นฉบับ)")
+                            it["line_amount"] = str(calc)
+                            break
+        except (InvalidOperation, TypeError):
+            pass
     return out
