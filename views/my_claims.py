@@ -2,8 +2,28 @@
 import streamlit as st
 from receipt_reader import db
 import ui
+from receipt_reader import claim
 
 ss = st.session_state
+
+
+@st.dialog("แก้ไขคำขอและส่งใหม่")
+def edit_dialog(r):
+    st.caption(f"{r['code']} · {r['seller_name']} · ยอดในใบเสร็จ {r['receipt_total']} บาท")
+    cats = list(claim.categories()) + ["อื่น ๆ (ระบุในรายละเอียด)"]
+    cat = st.selectbox("หมวดค่าใช้จ่าย *", [""] + cats, index=(cats.index(r["category"]) + 1) if r["category"] in cats else 0)
+    purpose = st.text_input("รายละเอียด/วัตถุประสงค์การเบิก", value=r["purpose"] or "")
+    claimed = st.text_input("ยอดที่ขอเบิก (บาท) *", value=r["claimed"] or "")
+    note = st.text_area("ข้อความถึงฝ่ายบัญชี (ชี้แจงสิ่งที่แก้)", placeholder="เช่น ใบเสร็จถูกต้อง ตัวเลขตรงตามต้นฉบับ")
+    st.caption("ถ้าไฟล์ใบเสร็จผิดทั้งใบ ให้ส่งคำขอใหม่จากเมนู ส่งคำขอใหม่ แทน")
+    if st.button("ส่งให้ฝ่ายบัญชีตรวจใหม่", type="primary"):
+        c = db.connect()
+        try:
+            db.resubmit(c, r["id"], ss["user"], cat, purpose, claimed, note)
+        except ValueError as e:
+            st.error(str(e)); c.close(); return
+        c.close()
+        st.rerun()
 
 
 def render():
@@ -23,4 +43,8 @@ def render():
                    "สถานะ": db.STATUS_TH[r["status"]], "เหตุผลจากฝ่ายบัญชี": r["review_note"] or ""} for r in rows], width="stretch", hide_index=True)
     ret = [r for r in rows if r["status"] == "returned"]
     if ret:
-        st.warning(f"มี {len(ret)} คำขอถูกส่งกลับให้แก้ไข ดูเหตุผลในตาราง แล้วส่งคำขอใหม่ด้วยเอกสารที่ถูกต้อง")
+        st.warning(f"มี {len(ret)} คำขอถูกส่งกลับให้แก้ไข อ่านเหตุผลในตาราง แล้วกดแก้ไขและส่งใหม่ด้านล่าง")
+        pick = st.selectbox("เลือกคำขอที่จะแก้ไข", ret, format_func=lambda r: f"{r['code']} · {r['seller_name']} · {r['claimed']} บาท")
+        st.caption(f"เหตุผลจากฝ่ายบัญชี: {pick['review_note'] or '-'}")
+        if st.button("แก้ไขและส่งใหม่", type="primary"):
+            edit_dialog(dict(pick))
