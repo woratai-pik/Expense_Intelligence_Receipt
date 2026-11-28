@@ -29,6 +29,40 @@ def categories():
     return _CAT
 
 
+PROVINCES = ("กรุงเทพมหานคร กระบี่ กาญจนบุรี กาฬสินธุ์ กำแพงเพชร ขอนแก่น จันทบุรี ฉะเชิงเทรา ชลบุรี ชัยนาท ชัยภูมิ ชุมพร เชียงราย เชียงใหม่ ตรัง ตราด ตาก นครนายก นครปฐม นครพนม นครราชสีมา "
+             "นครศรีธรรมราช นครสวรรค์ นนทบุรี นราธิวาส น่าน บึงกาฬ บุรีรัมย์ ปทุมธานี ประจวบคีรีขันธ์ ปราจีนบุรี ปัตตานี พระนครศรีอยุธยา พังงา พัทลุง พิจิตร พิษณุโลก เพชรบุรี เพชรบูรณ์ แพร่ พะเยา ภูเก็ต "
+             "มหาสารคาม มุกดาหาร แม่ฮ่องสอน ยโสธร ยะลา ร้อยเอ็ด ระนอง ระยอง ราชบุรี ลพบุรี ลำปาง ลำพูน เลย ศรีสะเกษ สกลนคร สงขลา สตูล สมุทรปราการ สมุทรสงคราม สมุทรสาคร สระแก้ว สระบุรี สิงห์บุรี สุโขทัย "
+             "สุพรรณบุรี สุราษฎร์ธานี สุรินทร์ หนองคาย หนองบัวลำภู อ่างทอง อำนาจเจริญ อุดรธานี อุตรดิตถ์ อุทัยธานี อุบลราชธานี").split()
+
+
+def extra_fields(cat):
+    """ช่องที่ต้องกรอกเพิ่มของหมวดนั้น: [(key, label, kind)]"""
+    global _XF
+    try:
+        _XF
+    except NameError:
+        with open(os.path.join(os.path.dirname(__file__), "..", "config", "categories.json"), encoding="utf-8") as f:
+            _XF = json.load(f).get("extra_fields", {})
+    return [tuple(x) for x in _XF.get(cat, []) if isinstance(x, list)]
+
+
+def missing_extra(cat, vals):
+    return [lb for k, lb, _ in extra_fields(cat) if not str((vals or {}).get(k, "")).strip()]
+
+
+def trip_text(trip, cat=None):
+    """สรุปรายละเอียดเฉพาะหมวดเป็นข้อความสั้น ใช้แสดงในคิวฝ่ายบัญชีและรายการของพนักงาน"""
+    t = trip or {}
+    parts = []
+    if t.get("origin") or t.get("destination"):
+        parts.append(f"{t.get('origin', '?')} → {t.get('destination', '?')}")
+    if t.get("checkin"):
+        parts.append(f"เข้าพัก {t['checkin']}")
+    if t.get("province"):
+        parts.append(f"จ.{t['province']}")
+    return " · ".join(parts)
+
+
 def suggest_category(items, seller_name=""):
     """คืน (หมวด, เหตุผล) หรือ (None, None) ถ้าไม่มีคำสำคัญตรง ใช้เป็นข้อเสนอเท่านั้น"""
     text = " ".join([seller_name or ""] + [i["description"] for i in items]).lower()

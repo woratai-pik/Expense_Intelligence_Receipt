@@ -121,7 +121,7 @@ def decide(c, claim_id, reviewer, decision, note):
     c.commit()
 
 
-def resubmit(c, claim_id, user, category, purpose, claimed, note=""):
+def resubmit(c, claim_id, user, category, purpose, claimed, note="", trip=None):
     """พนักงานแก้ไขคำขอที่ถูกส่งกลับ แล้วส่งให้ฝ่ายบัญชีตรวจใหม่ (เฉพาะคำขอของตัวเอง)"""
     if not category:
         raise ValueError("ต้องเลือกหมวดค่าใช้จ่าย")
@@ -140,5 +140,12 @@ def resubmit(c, claim_id, user, category, purpose, claimed, note=""):
         diff = ""
     c.execute("UPDATE claims SET category=?,purpose=?,claimed=?,diff=?,status='submitted',reviewer=NULL,review_note=NULL,reviewed_at=NULL WHERE id=?",
               (category, purpose, f"{amt:.2f}", diff, claim_id))
+    if trip is not None:  # รายละเอียดเฉพาะหมวด (ต้นทาง/ปลายทาง, วันที่เข้าพัก/จังหวัด) เก็บใน extracted
+        try:
+            ex = json.loads(c.execute("SELECT extracted FROM claims WHERE id=?", (claim_id,)).fetchone()[0] or "{}")
+        except Exception:
+            ex = {}
+        ex["trip"] = {k: v for k, v in trip.items() if v}
+        c.execute("UPDATE claims SET extracted=? WHERE id=?", (json.dumps(ex, ensure_ascii=False, default=str), claim_id))
     log_event(c, claim_id, user["display_name"], "resubmitted", note or "แก้ไขและส่งใหม่")
     c.commit()
