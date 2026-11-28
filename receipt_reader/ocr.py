@@ -1,5 +1,8 @@
 """OCR ในเครื่อง (Tesseract tha+eng) พร้อม preprocessing"""
 import re
+import difflib
+import collections
+import re
 import cv2, numpy as np, pytesseract
 from PIL import Image
 
@@ -109,3 +112,57 @@ def ocr_header(img, lang="tha+eng", frac=0.3):
     """OCR ส่วนหัว 30% บนด้วย psm 11 (sparse text) อ่านชื่อชนิดเอกสารตัวใหญ่ที่ psm 6 มักอ่านเพี้ยน ใช้จำแนกชนิดเท่านั้น"""
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     return pytesseract.image_to_string(g[: int(g.shape[0] * frac)], lang=lang, config="--psm 11")
+
+
+def _norm_name(x):
+    return re.sub(r"\s+", "", x or "").replace("\u0e4d\u0e32", "\u0e33")
+
+
+def reread_name(img, words, name):
+    """อ่านบรรทัดชื่อร้านซ้ำหลายแบบ (ขยาย 1-3 เท่า × เทา/Otsu × tha+eng/tha, psm 7) แล้วโหวต
+    ใช้ผลโหวตแทนเมื่อได้เสียงข้างมากชัดเจน (>=50% ของทุกผลที่อ่านได้) ไม่งั้นคงค่าเดิม
+    แก้ปัญหา OCR ทำวรรณยุกต์/สระหาย ('พรินท์', 'กรลล', 'ซ์พพลาย') ในใบที่ภาพชัดพอ ใช้กับภาพเดียวเท่านั้น (พิกัดคำเป็นของภาพนั้น)"""
+    if not name or not words:
+        return name
+    lines = collections.defaultdict(list)
+    for w in words:
+        lines[w["line"]].append(w)
+    best = None
+    target = _norm_name(name)
+    for ws in lines.values():
+        r = difflib.SequenceMatcher(None, _norm_name("".join(w["text"] for w in ws)), target).ratio()
+        if best is None or r > best[0]:
+            best = (r, ws)
+    if not best or best[0] < 0.6:
+        return name
+    ws = best[1]
+    g = _gray(img)
+    H, W = g.shape
+    x0, y0 = min(w["x"] for w in ws), min(w["y"] for w in ws)
+    x1, y1 = max(w["x"] + w["w"] for w in ws), max(w["y"] + w["h"] for w in ws)
+    pad = int((y1 - y0) * 0.4)
+    crop = g[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - 30):min(W, x1 + 30)]
+    if crop.size == 0:
+        return name
+    cands = [re.sub(r"\s+", " ", name).strip()]
+    for sc in (1.0, 1.5, 2.0, 3.0):
+        c = cv2.resize(crop, None, fx=sc, fy=sc, interpolation=cv2.INTER_CUBIC) if sc != 1 else crop
+        c = cv2.copyMakeBorder(c, 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
+        for mode in ("gray", "otsu"):
+            p = c if mode == "gray" else cv2.threshold(c, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+            for lang in ("tha+eng", "tha"):
+                try:
+                    t = pytesseract.image_to_string(p, lang=lang, config="--psm 7")
+                except Exception:
+                    continue
+                t = re.sub(r"\s+", " ", t).replace("\u0e4d\u0e32", "\u0e33").strip()
+                if t:
+                    cands.append(t)
+    cnt = collections.Counter(_norm_name(c) for c in cands)
+    top, n = cnt.most_common(1)[0]
+    if n < 0.5 * len(cands) or top == target:
+        return name
+    spaced = collections.Counter(c for c in cands if _norm_name(c) == top)
+    # tesseract บางรอบแทรกช่องว่างกลางคำ ('จำ กั ด') เลือกแบบที่จำนวนคำใกล้ชื่อเดิมที่สุด เสมอกันเลือกแบบที่พบบ่อยกว่า
+    ref = len(name.split())
+    return min(spaced, key=lambda c: (abs(len(c.split()) - ref), -spaced[c]))

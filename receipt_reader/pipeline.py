@@ -62,6 +62,14 @@ def read_images(images):
             if k not in ex["fields"] and k in other["fields"]:
                 ex["fields"][k] = dict(other["fields"][k], source="merged")
     extract.finalize_totals(ex)
+    nm = ex["fields"].get("seller_name")
+    if nm and len(images) == 1:
+        try:
+            better = ocr.reread_name(images[0], words, nm["value"])
+            if better and better != nm["value"]:
+                ex["fields"]["seller_name"] = dict(nm, value=extract._clean_name(better), source="reread")
+        except Exception:
+            pass
     return text, words, ex
 
 
@@ -92,8 +100,12 @@ def process(path, db="receipts.db", user="system", store_dir="originals"):
 
 def analyze(path):
     """อ่านอย่างเดียว ไม่บันทึกไฟล์/ฐานข้อมูล (ใช้กับเว็บที่ไม่ควรเก็บข้อมูลผู้ใช้)"""
+    import time
+    t0 = time.perf_counter()
     images = ocr.load_images(path)
     text, words, ex = read_images(images)
     fc = field_conf(words, ex)
     val = validate.validate(ex, field_conf=fc)
-    return {"text": text, "extracted": ex, "field_confidence": fc, "validation": val, "quality": quality.check(images, words, ex)}
+    from . import outcome
+    return {"text": text, "extracted": ex, "field_confidence": fc, "validation": val, "quality": quality.check(images, words, ex),
+            "outcome": outcome.assess(ex, val, text), "elapsed_s": round(time.perf_counter() - t0, 2)}
