@@ -160,6 +160,7 @@ def extract(text, header_text=""):
     cfg = config()
     t = text.translate(THAI_DIGITS).replace("\u0e4d\u0e32", "\u0e33")  # OCR มักให้ นิคหิต+า แทน สระอำ
     t = re.sub(r"(\d),[ \t]+(\d{3}(?:\.\d{2})?)(?!\d)", r"\1,\2", t)  # OCR มักแทรกช่องว่างหลังจุลภาค "2, 670.00" ทำให้ได้ 670.00
+    t = re.sub(r"(?<![\d.,])(\d{1,3})\.(\d{3}\.\d{2})(?!\d)", r"\1,\2", t)  # OCR อ่านจุลภาค 1,150.00 เป็น 1.150.00
     lines = [l.strip() for l in t.splitlines() if l.strip()]
     doc_type, hits = detect_type(t + "\n" + header_text.translate(THAI_DIGITS).replace("\u0e4d\u0e32", "\u0e33"))
     out = {"doc_type": doc_type, "fields": {}, "line_items": [], "warnings": []}
@@ -273,6 +274,10 @@ def extract(text, header_text=""):
                 desc = re.sub(r"^\s*\d+[.)]?\s+", "", l[:munit.start()]).strip(" -:./")
                 qty, unit, amt = Decimal(munit[1]), money(munit[2]), money(munit[3])
                 if len(desc) >= 2:
+                    if unit and abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
+                        q2 = amt / unit  # จำนวนที่อ่านได้อาจเป็นตัวเลขในชื่อสินค้า (เช่น 'A4 80 แกรม') ถ้า ยอด÷ราคา เป็นจำนวนเต็มพอดี ใช้ค่านั้น
+                        if q2 > 0 and q2 == q2.to_integral_value():
+                            qty = q2.to_integral_value()
                     if abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
                         out["warnings"].append(f"รายการ '{desc}': qty×unit_price ไม่เท่ายอด")
                     out["line_items"].append({"description": desc, "qty": str(qty), "unit_price": str(unit), "line_amount": str(amt)})
@@ -286,6 +291,11 @@ def extract(text, header_text=""):
                 desc = l[:mq.start()] if mq else re.split(NUM, l)[0]
                 desc = re.sub(r"^\s*\d+[.)]?\s+", "", desc).strip(" -:.")
             if len(desc) >= 2 and amt is not None:
+                if qty is not None and unit is not None and unit != 0 and mline is None and abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
+                    # แบบตารางที่คอลัมน์จำนวนอ่านไม่ได้/ปนกับชื่อสินค้า (เช่น 'A4 80 แกรม'): ถ้า ยอด÷ราคาต่อหน่วย ได้จำนวนเต็มพอดี ให้ใช้เป็นจำนวน แทนการเดาเลขจากชื่อสินค้า
+                    q2 = amt / unit
+                    if q2 > 0 and q2 == q2.to_integral_value():
+                        qty = q2.to_integral_value()
                 if qty is not None and unit is not None and abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
                     out["warnings"].append(f"รายการ '{desc}': qty×unit_price ไม่เท่ายอด")
                 out["line_items"].append({"description": desc, "qty": str(qty) if qty is not None else None,
