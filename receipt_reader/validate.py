@@ -34,7 +34,7 @@ def validate(ex, conf_threshold=60.0, field_conf=None, duplicate=False):
         r("R3-date", date(y, m, d) <= date.today(), "วันที่ต้องไม่ใช่อนาคต")
 
     sub, vat, tot = D(f, "subtotal"), D(f, "vat_amount"), D(f, "total_amount")
-    disc, svc = D(f, "discount_amount") or Decimal(0), D(f, "service_charge") or Decimal(0)
+    disc, svc = abs(D(f, "discount_amount") or Decimal(0)), D(f, "service_charge") or Decimal(0)  # ส่วนลดบนใบมักพิมพ์เป็น -25.00 ใช้ค่าสัมบูรณ์เสมอ
     included = "vat_included" in f
     if "sum" in checks and tot is not None:
         if included:
