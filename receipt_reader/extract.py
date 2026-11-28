@@ -105,12 +105,14 @@ def _labels(doc_type):
 _QTY_ROW = re.compile(r"^\s*\d+(?:\.\d+)?\s*[xX×*]\s*\d")
 
 
-def amount_for(lines, patterns, summary_only=False):
+def amount_for(lines, patterns, summary_only=False, avoid=None):
     """หาบรรทัดที่ตรงป้าย แล้วเอาตัวเลขท้ายสุดบนบรรทัดนั้น ถ้าไม่มีตัวเลขดูบรรทัดถัดไป (ฟอร์มแบบตาราง)
     summary_only=True (ค่าบริการ/ส่วนลด): ข้ามบรรทัดที่เป็น 'รายการสินค้า' (มีจำนวน×ราคา×ยอด) เพราะชื่อรายการอาจซ้ำกับป้าย เช่น รายการ 'ค่าบริการ'"""
     for p in patterns:
         for i, l in enumerate(lines):
             if re.search(p, l, re.I):
+                if avoid and re.search(avoid, l, re.I):
+                    continue  # เช่น บรรทัด 'ยอดก่อนภาษีมูลค่าเพิ่ม / Amount before VAT' มีคำว่า VAT แต่ไม่ใช่ยอด VAT
                 nums = re.findall(NUM, l)
                 if summary_only and (len(nums) >= 2 or _QTY_ROW.match(l)):
                     continue
@@ -224,7 +226,7 @@ def extract(text, header_text=""):
     for key, pats in labels.items():
         if key in ("document_no", "reference_invoice_no"):
             continue
-        v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"))
+        v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม|total" if key == "vat_amount" else None))
         put(key, str(v) if v is not None else None, raw=raw)
     m = re.search(r"(?:vat|ภาษีมูลค่าเพิ่ม)[^\n]*?(\d{1,2}(?:\.\d+)?)\s*%", t, re.I)
     if m:
