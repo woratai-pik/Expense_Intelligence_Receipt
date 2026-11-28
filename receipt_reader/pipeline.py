@@ -61,6 +61,7 @@ def read_images(images):
         for k in FILL:
             if k not in ex["fields"] and k in other["fields"]:
                 ex["fields"][k] = dict(other["fields"][k], source="merged")
+    extract.finalize_totals(ex)
     return text, words, ex
 
 

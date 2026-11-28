@@ -23,7 +23,7 @@ def validate(ex, conf_threshold=60.0, field_conf=None, duplicate=False):
         res.append({"rule": rule, "ok": ok, "message": msg, "lane_if_fail": lane_if_fail})
 
     if not tcfg:
-        r("R0-type", False, "จำแนกชนิดเอกสารไม่ได้ ผู้ตรวจต้องระบุชนิดเอง", "C")
+        r("R0-type", False, "จำแนกชนิดเอกสารไม่ได้ (ไม่พบหัวเอกสาร) ผู้ตรวจต้องระบุชนิดเอง", "B")
         required, checks = ["issue_date", "total_amount"], ["sum"]
     else:
         required, checks = tcfg["required"], tcfg.get("checks", [])
@@ -36,6 +36,7 @@ def validate(ex, conf_threshold=60.0, field_conf=None, duplicate=False):
     sub, vat, tot = D(f, "subtotal"), D(f, "vat_amount"), D(f, "total_amount")
     disc, svc = abs(D(f, "discount_amount") or Decimal(0)), D(f, "service_charge") or Decimal(0)  # ส่วนลดบนใบมักพิมพ์เป็น -25.00 ใช้ค่าสัมบูรณ์เสมอ
     included = "vat_included" in f
+    implied_incl = False
     if "sum" in checks and tot is not None:
         if included:
             if sub is not None and vat is not None:
@@ -46,15 +47,22 @@ def validate(ex, conf_threshold=60.0, field_conf=None, duplicate=False):
                 r("R4-vat-incl", vat <= tot, "ราคารวม VAT: VAT ต้องไม่เกินยอดรวม (ไม่มียอดก่อน VAT ให้เทียบ)")
         elif sub is not None:
             c = sub - disc + svc + (vat or Decimal(0))
-            f["calc_total"] = {"value": str(c), "source": "S"}
-            r("R4-sum", abs(c - tot) <= TOL, f"subtotal−discount+ค่าบริการ+VAT={c} เทียบยอดในเอกสาร {tot}", "C")
+            if vat and abs(c - tot) > TOL and abs(sub - disc + svc - tot) <= TOL and vat < tot / 5:
+                # ยอดรวมเท่ากับ subtotal พอดี และมี VAT แสดงเป็นข้อมูล (เช่น 'ยอดก่อนภาษี 1,234.49 / VAT 86.41' แล้วรวม 1,320.90) = ราคารวม VAT แล้ว
+                implied_incl = True
+                f["calc_total"] = {"value": str(sub - disc + svc), "source": "S"}
+                r("R4-sum", True, f"ยอดรวม {tot} เท่ากับ subtotal (ถือว่าราคารวม VAT {vat} แล้ว)", "C")
+            else:
+                f["calc_total"] = {"value": str(c), "source": "S"}
+                r("R4-sum", abs(c - tot) <= TOL, f"subtotal−discount+ค่าบริการ+VAT={c} เทียบยอดในเอกสาร {tot}", "C")
     rate = D(f, "vat_rate_on_document")
-    if rate is not None and vat is not None and sub is not None and "sum" in checks and not included:
+    if rate is not None and vat is not None and sub is not None and "sum" in checks and not included and not implied_incl:
         exp = ((sub - disc + svc) * rate / 100).quantize(Decimal("0.01"))
         r("R5-vat-rate", abs(exp - vat) <= Decimal("0.5"), f"VAT ตามอัตราที่ระบุในเอกสาร {rate}% = {exp} เทียบ VAT ในเอกสาร {vat}", "C")
     items = [Decimal(i["line_amount"]) for i in ex["line_items"]]
     if "sum" in checks and items and sub is not None and not included:
-        r("R4-lines", abs(sum(items) - sub) <= TOL, f"ผลรวมรายการ={sum(items)} เทียบ subtotal {sub}")
+        ok_lines = abs(sum(items) - sub) <= TOL or (tot is not None and abs(sum(items) - tot) <= TOL)  # รายการราคารวม VAT แล้ว ผลรวมจะเท่ายอดรวม
+        r("R4-lines", ok_lines, f"ผลรวมรายการ={sum(items)} เทียบ subtotal {sub}" + (f" หรือยอดรวม {tot}" if tot is not None else ""))
     if "note_diff" in checks:
         o, c, df = D(f, "original_value"), D(f, "correct_value"), D(f, "difference")
         if None not in (o, c, df):

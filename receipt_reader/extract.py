@@ -105,11 +105,13 @@ def _labels(doc_type):
 _QTY_ROW = re.compile(r"^\s*\d+(?:\.\d+)?\s*[xX×*]\s*\d")
 
 
-def amount_for(lines, patterns, summary_only=False, avoid=None):
+def amount_for(lines, patterns, summary_only=False, avoid=None, start=0):
     """หาบรรทัดที่ตรงป้าย แล้วเอาตัวเลขท้ายสุดบนบรรทัดนั้น ถ้าไม่มีตัวเลขดูบรรทัดถัดไป (ฟอร์มแบบตาราง)
     summary_only=True (ค่าบริการ/ส่วนลด): ข้ามบรรทัดที่เป็น 'รายการสินค้า' (มีจำนวน×ราคา×ยอด) เพราะชื่อรายการอาจซ้ำกับป้าย เช่น รายการ 'ค่าบริการ'"""
     for p in patterns:
         for i, l in enumerate(lines):
+            if i < start:
+                continue
             if re.search(p, l, re.I):
                 if avoid and re.search(avoid, l, re.I):
                     continue  # เช่น บรรทัด 'ยอดก่อนภาษีมูลค่าเพิ่ม / Amount before VAT' มีคำว่า VAT แต่ไม่ใช่ยอด VAT
@@ -136,6 +138,20 @@ _ADDR = re.compile(r"ถนน|ถ\.|แขวง|เขต|ซอย|หมู�
 def _thai_ratio(l):
     ch = [c for c in l if not c.isspace()]
     return sum("\u0e01" <= c <= "\u0e5b" for c in ch) / len(ch) if ch else 0
+
+
+def _clean_name(name):
+    """ตัดขยะจาก OCR ที่ต้น/ท้ายชื่อ: ตัดทุกอย่างหลังคำลงท้ายนิติบุคคล (Co., Ltd. / จำกัด) และตัดโทเคนสั้น ๆ/สัญลักษณ์แปลก ๆ ที่หัวชื่อ"""
+    n = name.strip(" ,.;:|-_'\"")
+    m = re.search(r"(?:co\s*\.?\s*,?\s*ltd\.?|company\s+limited|limited|จำกัด\s*\(มหาชน\)|\(มหาชน\)|จำกัด)", n, re.I)
+    if m and m.end() >= 6:
+        n = n[:m.end()]
+    toks = n.split()
+    while len(toks) > 2 and (len(toks[0]) == 1 or re.search(r"[=|~_\[\]{}<>]", toks[0]) or (len(toks[0]) == 2 and not toks[0].isupper() and re.fullmatch(r"[A-Za-z]{2}", toks[0]))):
+        toks.pop(0)
+    while len(toks) > 2 and re.fullmatch(r"[=|~_\-.,:;]+", toks[-1]):
+        toks.pop()
+    return " ".join(toks).strip(" ,;:|-_'\"")
 
 
 def _seller_name(lines):
@@ -193,17 +209,25 @@ def extract(text, header_text=""):
 
     labels = _labels(doc_type)
     # เลขที่เอกสาร
+    t_noaddr = re.sub(r"เลขที่\s*\d[\d/\-]*(?=\s*(?:ถนน|ถ\.|ซอย|หมู่|แขวง|แยก|ตำบล|ต\.|soi|road))", " ", t)  # ตัด 'เลขที่ 99/18 ถนน...' (ที่อยู่) ออก ไม่ใช่เลขที่เอกสาร
     for p in labels["document_no"]:
-        m = re.search(p + r"[\s.)]*[:：|]?[\s|]*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t, re.I)
+        m = re.search(p + r"[\s.)|:：/@#*]*(?=[A-Za-z0-9\-/]*\d)([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t_noaddr, re.I)
         if m:
             put("document_no", m[m.lastindex]); break
+    if "document_no" not in F:
+        # ฟอร์มตาราง: ป้าย 'เลขที่เอกสาร/Document No.' อยู่บรรทัดหนึ่ง ค่าไปอยู่ 1-2 บรรทัดถัดไป ปนกับข้อความอื่น
+        for i, l in enumerate(lines):
+            if re.search(r"เลขที่เอกสาร|document\s*no|เลขที่ใบกำกับ|invoice\s*no|เลขที่ใบเสร็จ|receipt\s*no", l, re.I):
+                mm = next((re.search(r"(?<![A-Za-z0-9])([A-Z]{2,6}[-/]?\d{3,}(?:[-/][A-Za-z0-9]+)*)", x) for x in lines[i:i + 3] if re.search(r"(?<![A-Za-z0-9])[A-Z]{2,6}[-/]?\d{3,}", x)), None)
+                if mm:
+                    put("document_no", mm[1]); break
     m = re.search(r"อ้างถึงใบกำกับภาษีเลขที่\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", t)
     if m:
         put("reference_invoice_no", m[1])
     # ชื่อผู้ขาย / ผู้ซื้อ
     seller = _seller_name(lines)
     if seller:
-        seller = seller.strip(" ,.;:|-_'\"")
+        seller = _clean_name(seller)
     if seller:
         put("seller_name", seller)
     for l in lines:
@@ -229,7 +253,12 @@ def extract(text, header_text=""):
     for key, pats in labels.items():
         if key in ("document_no", "reference_invoice_no"):
             continue
-        v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม(?!\s*(?:ภาษี|vat))|total(?!\s*vat)" if key == "vat_amount" else None))
+        start = 0
+        if key == "service_charge":
+            # ค่าบริการที่อยู่ 'ก่อน' บรรทัดรวมเป็นเงิน คือรายการสินค้า (เช่นโรงแรม) ไม่ใช่ค่าบริการท้ายบิล
+            sub_pat = "|".join(labels.get("subtotal", [])[:4])
+            start = next((i + 1 for i, l in enumerate(lines) if sub_pat and re.search(sub_pat, l, re.I) and re.search(NUM, l)), 0)
+        v, raw = amount_for(lines, pats, start=start, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม(?!\s*(?:ภาษี|vat))|total(?!\s*vat)" if key == "vat_amount" else None))
         put(key, str(v) if v is not None else None, raw=raw)
     # ส่วนลด: ถ้ามีบรรทัด 'ยอดหลังหักส่วนลด' ใช้ตรวจ/แก้ค่าส่วนลดที่ OCR อาจอ่านผิด (เช่น -25.00 อ่านเป็น 228.00)
     aft, _ = amount_for(lines, [r"หลังหัก", r"after\s*discount"])
@@ -238,6 +267,15 @@ def extract(text, header_text=""):
         if sub_v is not None and dis_v is not None and abs(abs(dis_v) - (sub_v - aft)) > Decimal("0.01") and Decimal("0") < sub_v - aft < sub_v:
             out["warnings"].append(f"ส่วนลดที่อ่านได้ {dis_v} ไม่ตรงกับ (รวมเป็นเงิน − ยอดหลังหักส่วนลด) ใช้ค่าที่คำนวณได้ {sub_v - aft} กรุณาตรวจกับต้นฉบับ")
             put("discount_amount", str(sub_v - aft), raw="คำนวณจากยอดหลังหักส่วนลด")
+    # ยอดก่อน VAT + VAT ต้องเท่ายอดรวม: ถ้า VAT ที่ OCR อ่านได้ (เช่น 14.07 → 44.07) ขัดกับ (ยอดรวม − ยอดก่อน VAT) ให้ใช้ค่าที่คำนวณและแจ้งเตือน
+    base, _ = amount_for(lines, [r"ก่อน\s*v[a-z]{2}", r"ก่อนภาษี", r"before\s*v[a-z]{2}"])
+    if base is not None and "total_amount" in F and "vat_amount" in F:
+        tot_v, vat_v = money(F["total_amount"]["value"]), money(F["vat_amount"]["value"])
+        if tot_v is not None and vat_v is not None and abs(base + vat_v - tot_v) > Decimal("0.01") and Decimal("0") < tot_v - base < tot_v * Decimal("0.15") \
+                and abs(vat_v - base * Decimal("0.07")) > Decimal("0.5") and abs((tot_v - base) - base * Decimal("0.07")) <= Decimal("0.5"):
+            # เปลี่ยนเฉพาะเมื่อ VAT ที่อ่านได้ไม่ตรง 7% ของยอดก่อน VAT แต่ค่าที่คำนวณตรง (= OCR อ่านตัวเลขผิด) ถ้า VAT ตรง 7% อยู่แล้วแต่ยอดรวมไม่ลงตัว แปลว่าใบผิดจริง ไม่แก้ทับ
+            out["warnings"].append(f"VAT ที่อ่านได้ {vat_v} ไม่ตรงกับ (ยอดรวม − ยอดก่อน VAT) ใช้ค่าที่คำนวณได้ {tot_v - base} กรุณาตรวจกับต้นฉบับ")
+            put("vat_amount", str(tot_v - base), raw="คำนวณจากยอดรวม − ยอดก่อน VAT")
     m = re.search(r"(?:vat|ภาษีมูลค่าเพิ่ม)[^\n]*?(\d{1,2}(?:\.\d+)?)\s*%", t, re.I)
     if m:
         put("vat_rate_on_document", m[1], raw=m[0])
@@ -255,7 +293,7 @@ def extract(text, header_text=""):
 
     # รายการสินค้า
     skip_words = "|".join(p for ps in labels.values() for p in ps if not p.startswith("(?<") and p not in ("\\(1\\)", "\\(2\\)"))
-    skip = re.compile(r"รวม|total|vat|ภาษี|ส่วนลด|discount|เลขที่|วันที่|tax|สุทธิ|ยอด|เลขประจำตัว|ค่าบริการ|service|ชำระ|payment|card|visa|cash|เงินสด|เงินทอน|change|คะแนน|points?|auth|promptpay|" + skip_words, re.I)
+    skip = re.compile(r"(?<![\u0e01-\u0e3a])รวม|total|vat|ภาษี|ส่วนลด|discount|เลขที่|วันที่|tax|สุทธิ|ยอด|เลขประจำตัว|ค่าบริการ|service|ชำระ|payment|card|visa|cash|เงินสด|เงินทอน|change|คะแนน|points?|auth|promptpay|" + skip_words, re.I)
     if doc_type != "debit_credit_note":
         qline = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[xX×%*]?\s+(" + NUM + r")\s+(" + NUM + r")\s*$")
         for i, l in enumerate(lines):
@@ -315,5 +353,22 @@ def extract(text, header_text=""):
                             it["line_amount"] = str(calc)
                             break
         except (InvalidOperation, TypeError):
+            pass
+    return out
+
+
+def finalize_totals(out):
+    """เรียกหลังรวมผลหลายรอบ OCR แล้ว: ถ้าไม่พบยอดสุทธิ ใช้ 'รวมเป็นเงิน' เมื่อใบไม่มี VAT/ส่วนลด/ค่าบริการแยก หรือแจ้งยอดที่คำนวณได้ให้ผู้ใช้กรอกเอง (ไม่ใส่ค่าเอง)"""
+    F = out["fields"]
+    if "total_amount" in F or "subtotal" not in F:
+        return out
+    vat_mentioned = "vat_amount" in F or "vat_rate_on_document" in F or "vat_included" in F
+    if not any(k in F for k in ("vat_amount", "discount_amount", "service_charge")) and (not vat_mentioned or "vat_included" in F):
+        F["total_amount"] = {"value": F["subtotal"]["value"], "source": "D", "raw": "ใช้ 'รวมเป็นเงิน' เป็นยอดสุทธิ (ใบนี้ไม่มีบรรทัดยอดสุทธิแยก)"}
+    elif "vat_amount" in F:
+        try:
+            c = money(F["subtotal"]["value"]) - abs(money(F["discount_amount"]["value"]) if "discount_amount" in F else Decimal(0)) + (money(F["service_charge"]["value"]) if "service_charge" in F else Decimal(0)) + money(F["vat_amount"]["value"])
+            out["warnings"].append(f"อ่านยอดสุทธิไม่ได้ (ภาพไม่ชัด/ตัวอักษรขาวบนพื้นเข้ม) ระบบคำนวณจากรายการได้ {c} กรุณากรอกยอดสุทธิจากต้นฉบับ")
+        except (TypeError, InvalidOperation):
             pass
     return out
