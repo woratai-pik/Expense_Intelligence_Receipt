@@ -1,0 +1,111 @@
+"""OCR ในเครื่อง (Tesseract tha+eng) พร้อม preprocessing"""
+import re
+import cv2, numpy as np, pytesseract
+from PIL import Image
+
+
+def load_images(path):
+    if path.lower().endswith(".pdf"):
+        import subprocess, tempfile, glob, os
+        d = tempfile.mkdtemp()
+        subprocess.run(["pdftoppm", "-r", "250", "-png", path, os.path.join(d, "p")], check=True)
+        return [cv2.imread(f) for f in sorted(glob.glob(os.path.join(d, "p*.png")))]
+    img = cv2.imread(path)
+    if img is None:
+        raise ValueError(f"อ่านไฟล์ภาพไม่ได้: {path}")
+    return [img]
+
+
+def _gray(img):
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    if g.shape[1] < 1400:  # ขยายภาพเล็กเพื่อให้ OCR อ่านง่ายขึ้น
+        s = 1400 / g.shape[1]
+        g = cv2.resize(g, None, fx=s, fy=s, interpolation=cv2.INTER_CUBIC)
+    return g
+
+
+def preprocess(img):
+    g = cv2.fastNlMeansDenoising(_gray(img), None, 10)
+    return cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 15)
+
+
+def _binarize(img, mode):
+    if mode == "gray":
+        return _gray(img)
+    if mode == "otsu":
+        return cv2.threshold(_gray(img), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    return preprocess(img)
+
+
+def ocr_image(img, lang="tha+eng", mode="adaptive"):
+    """คืน (ข้อความ, รายการคำพร้อม confidence และตำแหน่ง) mode = adaptive | gray | otsu (เตรียมภาพต่างกัน)"""
+    p = _binarize(img, mode)
+    cfg = "--psm 6"
+    text = pytesseract.image_to_string(p, lang=lang, config=cfg)
+    d = pytesseract.image_to_data(p, lang=lang, config=cfg, output_type=pytesseract.Output.DICT)
+    words = [dict(text=t, conf=float(c), x=x, y=y, w=w, h=h, line=(b, pa, ln))
+             for t, c, x, y, w, h, b, pa, ln in zip(d["text"], d["conf"], d["left"], d["top"], d["width"], d["height"],
+                                                   d["block_num"], d["par_num"], d["line_num"])
+             if t.strip() and float(c) >= 0]
+    text = _reread_amounts(_gray(img), text, words)
+    return text, words
+
+
+_AMT_LABEL = re.compile(r"ยอด|รวม|total|vat|ภาษี|สุทธิ|ก่อน|ส่วนลด|discount|tax|วม|ทธิ|สท", re.I)
+_AMT_OK = re.compile(r"^\d{1,3}(?:,\d{3})*\.\d{2}$|^\d+\.\d{2}$")
+_TAILW = re.compile(r"^[^\sA-Za-z\u0e00-\u0e7f]{0,2}[\d.,]*\d[\d.,]*\S{0,2}$|^.{0,2}\d[\d.,]{2,}$")
+
+
+def _reread_amounts(g, text, words):
+    """อ่านซ้ำเฉพาะช่องตัวเลขท้ายบรรทัดที่เป็นป้ายยอดเงิน โดยตัดจากภาพเทา ใช้ Otsu ขยาย 2 เท่า และจำกัดตัวอักษรเป็นตัวเลข จุด จุลภาค
+    ใช้แก้กรณีตัวอักษรหนาใหญ่ (เช่น ยอดสุทธิ) ถูกทำให้เพี้ยนจากการ threshold หรือตัวเลขหาย ถ้าผลอ่านซ้ำไม่เป็นรูปจำนวนเงิน จะไม่แก้อะไร"""
+    from collections import defaultdict
+    by = defaultdict(list)
+    for w in words:
+        by[w["line"]].append(w)
+    lines = text.split("\n")
+    extra = []
+    for ws in by.values():
+        ws.sort(key=lambda w: w["x"])
+        if not _AMT_LABEL.search(" ".join(w["text"] for w in ws)):
+            continue
+        tail = []
+        for w in reversed(ws):
+            if _TAILW.match(w["text"]) and re.search(r"\d", w["text"]):
+                tail.insert(0, w)
+            else:
+                break
+        head = ws[: len(ws) - len(tail)]
+        if not head:
+            continue
+        xs = max(w["x"] + w["w"] for w in head) + 4
+        y0, y1 = min(w["y"] for w in ws), max(w["y"] + w["h"] for w in ws)
+        crop = g[max(0, y0 - 20): y1 + 30, xs:]
+        if crop.size == 0 or crop.shape[1] < 20:
+            continue
+        crop = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        _, crop = cv2.threshold(crop, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        crop = cv2.copyMakeBorder(crop, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        try:
+            new = pytesseract.image_to_string(crop, lang="eng", config="--psm 7 -c tessedit_char_whitelist=0123456789.,").strip().replace(" ", "")
+        except Exception:
+            continue
+        if not _AMT_OK.match(new):
+            continue
+        old = " ".join(w["text"] for w in tail)
+        if old == new or _AMT_OK.match(old.replace(" ", "")):
+            continue  # ตัวเลขเดิมอ่านได้เป็นรูปจำนวนเงินอยู่แล้ว ไม่แก้
+        first, last = head[0]["text"], head[-1]["text"]
+        for i, l in enumerate(lines):
+            if first in l and last in l and (not old or old in l):
+                lines[i] = l.replace(old, new, 1) if old else l.rstrip() + " " + new
+                break
+        else:
+            extra.append(" ".join(w["text"] for w in head) + " " + new)
+    return "\n".join(lines + extra)
+
+
+def ocr_header(img, lang="tha+eng", frac=0.3):
+    """OCR ส่วนหัว 30% บนด้วย psm 11 (sparse text) อ่านชื่อชนิดเอกสารตัวใหญ่ที่ psm 6 มักอ่านเพี้ยน ใช้จำแนกชนิดเท่านั้น"""
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return pytesseract.image_to_string(g[: int(g.shape[0] * frac)], lang=lang, config="--psm 11")
