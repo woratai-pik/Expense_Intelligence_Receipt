@@ -2,7 +2,7 @@
 import os, hashlib, tempfile
 from decimal import Decimal
 import streamlit as st
-from receipt_reader import pipeline, claim, db
+from receipt_reader import pipeline, claim, db, outcome
 import ui
 
 TYPE_TH = {"full_tax_invoice": "ใบกำกับภาษีเต็มรูป", "abbreviated_tax_invoice": "ใบกำกับภาษีอย่างย่อ", "receipt": "ใบเสร็จรับเงิน",
@@ -152,6 +152,9 @@ def render():
             row = {"seller_name": edits["seller_name"], "seller_tax_id": edits["seller_tax_id"], "document_no": edits["document_no"], "issue_date": edits["issue_date"],
                    "category": cat, "purpose": purpose, "claimed": f"{claimed:.2f}", "receipt_total": f"{total:.2f}", "vat": edits["vat_amount"],
                    "diff": f"{stt['diff']:.2f}" if stt["diff"] is not None else "", "sys_code": stt["code"], "sys_label": stt["label"]}
+            ex2["outcome"] = outcome.assess(ex2, val, res.get("text", ""), duplicate=dup_here or bool(dup_db), category=cat)
+            ex2["edited_fields"] = [k for k, _ in EDIT_FIELDS if str(edits[k]).strip() != str(F.get(k, {}).get("value", "")).strip()]
+            ex2["elapsed_s"] = res.get("elapsed_s")
             _, code = db.create_claim(conn, user, None, data, f.name, row, ex2, stt["reasons"], None)
             ss["sent"][h] = code
             st.rerun()

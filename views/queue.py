@@ -16,6 +16,60 @@ def _flags(r):
     return f
 
 
+def _ex(r):
+    try:
+        return json.loads(r["extracted"] or "{}")
+    except Exception:
+        return {}
+
+
+def _pct(vals, p):
+    v = sorted(vals)
+    return v[min(len(v) - 1, int(round(p * (len(v) - 1))))] if v else None
+
+
+def kpi_panel(rows):
+    """KPI จากการใช้งานจริงในระบบ (ตามเอกสาร A1) ทุกตัวระบุ n ตัวที่ไม่มีข้อมูลแสดงว่าไม่ได้วัด ไม่เดา"""
+    with st.expander("ตัวชี้วัด (KPI) จากการใช้งานจริง"):
+        exs = [(r, _ex(r)) for r in rows]
+        witho = [(r, e) for r, e in exs if e.get("outcome")]
+        dec = [r for r in rows if r["status"] in ("approved", "rejected", "returned")]
+        out = [e["outcome"]["overall"] for r, e in witho]
+        n = len(witho)
+        st.caption("ผลระบบ = PASS / REVIEW / FAIL ตามกฎ R1–R7, C1, S1 ส่วนการตัดสินสุดท้ายเป็นของฝ่ายบัญชี")
+        a = st.columns(4)
+        a[0].metric("ผลระบบ PASS", f"{out.count('PASS')}", help=f"n={n}")
+        a[1].metric("REVIEW", f"{out.count('REVIEW')}")
+        a[2].metric("FAIL", f"{out.count('FAIL')}")
+        a[3].metric("ต้นทุนต่อเอกสาร", "0 บาท")
+        # False acceptance / rejection เทียบกับการตัดสินของฝ่ายบัญชี (อนุมัติ = ใบถูก, ปฏิเสธ = ใบผิด; ส่งกลับไม่นับ เพราะยังไม่ใช่ข้อสรุป)
+        ap = [(r, e) for r, e in witho if r["status"] == "approved"]
+        rj = [(r, e) for r, e in witho if r["status"] == "rejected"]
+        fa = sum(1 for r, e in rj if e["outcome"]["overall"] == "PASS")
+        fr = sum(1 for r, e in ap if e["outcome"]["overall"] != "PASS")
+        b = st.columns(4)
+        b[0].metric("False acceptance (เป้า ≤2%)", f"{100 * fa / len(rj):.1f}%" if rj else "—", help=f"ใบที่ฝ่ายบัญชีปฏิเสธแต่ระบบให้ PASS · n={len(rj)}")
+        b[1].metric("False rejection (เป้า ≤15%)", f"{100 * fr / len(ap):.1f}%" if ap else "—", help=f"ใบที่ฝ่ายบัญชีอนุมัติแต่ระบบไม่ให้ PASS · n={len(ap)}")
+        ed = [len(e.get("edited_fields", [])) for r, e in exs if "edited_fields" in e]
+        b[2].metric("ช่องที่พิมพ์แก้เองต่อใบ (เป้า ≤1)", f"{sum(ed) / len(ed):.2f}" if ed else "—", help=f"n={len(ed)}")
+        tt = [e["elapsed_s"] for r, e in exs if e.get("elapsed_s")]
+        b[3].metric("เวลาประมวลผล P50 / P95 (เป้า P95 ≤15 วิ)", f"{_pct(tt, .5):.1f} / {_pct(tt, .95):.1f} วิ" if tt else "—", help=f"n={len(tt)}")
+        import datetime as _dt
+        rv = []
+        for r in dec:
+            try:
+                f = "%Y-%m-%d %H:%M:%S"
+                rv.append((_dt.datetime.strptime(r["reviewed_at"], f) - _dt.datetime.strptime(r["created_at"], f)).total_seconds() / 3600)
+            except Exception:
+                pass
+        c = st.columns(3)
+        c[0].metric("ส่งกลับให้แก้ (NEED_CORRECTION)", sum(1 for r in rows if r["status"] == "returned"))
+        c[1].metric("เวลาตั้งแต่ส่งถึงตัดสิน (ชม. P50)", f"{_pct(rv, .5):.1f}" if rv else "—", help=f"n={len(rv)} (ไม่ใช่เวลาที่ใช้ตรวจจริงต่อใบ ซึ่งต้องจับเวลาผู้ตรวจ)")
+        dup = sum(1 for r in rows if r.get("dup_of"))
+        c[2].metric("แจ้งซ้ำ (R5)", dup)
+        st.caption("Duplicate recall, Category accuracy และ Buyer Tax ID ต้องมีชุดทดสอบที่ label ไว้ ใช้ eval.py วัด · เวลาตรวจต่อใบ (≤30 วิ) ต้องจับเวลาผู้ทดสอบ จึงยังไม่แสดงตัวเลข")
+
+
 def render():
     user = ss["user"]
     if user["role"] not in ("accounting", "admin"):
@@ -30,6 +84,7 @@ def render():
     k[2].metric("อนุมัติแล้ว", sum(1 for r in rows if r["status"] == "approved"))
     k[3].metric("ยอดรอตรวจรวม (บาท)", f"{sum(float(r['claimed'] or 0) for r in pend):,.2f}")
 
+    kpi_panel(rows)
     with st.container(border=True):
         f1, f2, f3 = st.columns([2, 1, 1])
         q = f1.text_input("ค้นหาชื่อพนักงาน/ผู้ขาย/เลขที่")
@@ -78,6 +133,11 @@ def render():
             st.warning(f"ระบบตรวจอัตโนมัติ: {r['sys_label']}")
             for x in fl:
                 st.write("• " + x)
+        oc = _ex(r).get("outcome")
+        if oc:
+            ico = {"PASS": "✅", "REVIEW": "🟡", "FAIL": "❌", "NOT_APPLICABLE": "➖"}
+            with st.expander(f"ผลตรวจรายกฎ: {oc['overall']}", expanded=oc["overall"] != "PASS"):
+                st.dataframe([{"กฎ": x["rule"], "ตรวจอะไร": x["name"], "ผล": f"{ico[x['outcome']]} {x['outcome']}", "เหตุผล": x["reason"]} for x in oc["rules"]], hide_index=True, width="stretch")
         if r["status"] == "submitted":
             note = st.text_area("เหตุผล/หมายเหตุ (จำเป็นเมื่อส่งกลับหรือปฏิเสธ)", key=f"note-{r['id']}")
             b = st.columns(3)
