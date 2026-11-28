@@ -226,7 +226,7 @@ def extract(text, header_text=""):
     for key, pats in labels.items():
         if key in ("document_no", "reference_invoice_no"):
             continue
-        v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม|total" if key == "vat_amount" else None))
+        v, raw = amount_for(lines, pats, summary_only=key in ("service_charge", "discount_amount"), avoid=(r"ก[่อ]*น\s*ภาษ|ก[่อ]*น\s*vat|before|รวม(?!\s*(?:ภาษี|vat))|total(?!\s*vat)" if key == "vat_amount" else None))
         put(key, str(v) if v is not None else None, raw=raw)
     m = re.search(r"(?:vat|ภาษีมูลค่าเพิ่ม)[^\n]*?(\d{1,2}(?:\.\d+)?)\s*%", t, re.I)
     if m:
@@ -255,7 +255,7 @@ def extract(text, header_text=""):
                 desc = re.sub(r"^\s*\d+[.)]?\s+", "", l[:munit.start()]).strip(" -:./")
                 qty, unit, amt = Decimal(munit[1]), money(munit[2]), money(munit[3])
                 if len(desc) >= 2:
-                    if abs(qty * unit - amt) > Decimal("0.05"):
+                    if abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
                         out["warnings"].append(f"รายการ '{desc}': qty×unit_price ไม่เท่ายอด")
                     out["line_items"].append({"description": desc, "qty": str(qty), "unit_price": str(unit), "line_amount": str(amt)})
                 continue
@@ -268,7 +268,7 @@ def extract(text, header_text=""):
                 desc = l[:mq.start()] if mq else re.split(NUM, l)[0]
                 desc = re.sub(r"^\s*\d+[.)]?\s+", "", desc).strip(" -:.")
             if len(desc) >= 2 and amt is not None:
-                if qty is not None and unit is not None and abs(qty * unit - amt) > Decimal("0.05"):
+                if qty is not None and unit is not None and abs(qty * unit - amt) > Decimal("0.05") + abs(qty) * Decimal("0.005"):
                     out["warnings"].append(f"รายการ '{desc}': qty×unit_price ไม่เท่ายอด")
                 out["line_items"].append({"description": desc, "qty": str(qty) if qty is not None else None,
                                           "unit_price": str(unit) if unit is not None else None, "line_amount": str(amt)})
