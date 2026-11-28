@@ -44,7 +44,9 @@ def render():
     ret = [r for r in rows if r["status"] == "returned"]
     if ret:
         st.warning(f"มี {len(ret)} คำขอถูกส่งกลับให้แก้ไข อ่านเหตุผลในตาราง แล้วกดแก้ไขและส่งใหม่ด้านล่าง")
-        pick = st.selectbox("เลือกคำขอที่จะแก้ไข", ret, format_func=lambda r: f"{r['code']} · {r['seller_name']} · {r['claimed']} บาท")
+        by_code = {r["code"]: dict(r) for r in ret}
+        code = st.selectbox("เลือกคำขอที่จะแก้ไข", list(by_code), format_func=lambda k: f"{k} · {by_code[k]['seller_name']} · {by_code[k]['claimed']} บาท")
+        pick = by_code[code]
         st.caption(f"เหตุผลจากฝ่ายบัญชี: {pick['review_note'] or '-'}")
         if st.button("แก้ไขและส่งใหม่", type="primary"):
-            edit_dialog(dict(pick))
+            edit_dialog(pick)
