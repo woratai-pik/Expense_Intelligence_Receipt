@@ -51,7 +51,22 @@ def read_images(images):
         runs.append((consistency(ex), text, words, ex))
         if runs[-1][0] >= GOOD_SCORE:
             break
-    runs.sort(key=lambda r: -r[0])
+    if not any("total_amount" in r[3]["fields"] for r in runs):
+        # ไม่พบยอดรวมเลย: อาจเป็นแบบฟอร์มที่มีกรอบตารางซึ่ง OCR ข้ามไป ลองอ่านใหม่โดยลบเส้นตารางออกก่อน
+        for mode in PASSES:
+            try:
+                text, words = "", []
+                for im in images:
+                    t, w = ocr.ocr_image(im, mode=mode, strip=True)
+                    text += t + "\n"
+                    words += w
+                ex = extract.extract(text, header)
+                runs.append((consistency(ex), text, words, ex))
+                if "total_amount" in ex["fields"] and runs[-1][0] >= GOOD_SCORE:
+                    break
+            except Exception:
+                continue
+    runs.sort(key=lambda r: (-("total_amount" in r[3]["fields"]), -r[0]))
     _, text, words, ex = runs[0]
     tins = [r[3]["fields"]["seller_tax_id"]["value"] for r in runs if "seller_tax_id" in r[3]["fields"]]
     if len(set(tins)) > 1:  # แต่ละรอบอ่านเลขภาษีไม่ตรงกัน ใช้ค่าที่ได้เสียงข้างมาก (เสมอ = ใช้ของรอบที่ดีที่สุด)

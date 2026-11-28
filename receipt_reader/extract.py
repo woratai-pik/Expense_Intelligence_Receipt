@@ -150,7 +150,8 @@ def _thai_ratio(l):
 
 def _clean_name(name):
     """ตัดขยะจาก OCR ที่ต้น/ท้ายชื่อ: ตัดทุกอย่างหลังคำลงท้ายนิติบุคคล (Co., Ltd. / จำกัด) และตัดโทเคนสั้น ๆ/สัญลักษณ์แปลก ๆ ที่หัวชื่อ"""
-    n = name.strip(" ,.;:|-_'\"")
+    name = re.sub("น[\u0e49\u0e4d]{0,2}า(?=มัน)", "น\u0e49\u0e33", name)
+    n = re.sub("([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\\1+", r"\1", name).strip(" ,.;:|-_'\"")
     m = re.search(r"(?:co\s*\.?\s*,?\s*ltd\.?|company\s+limited|limited|จำกัด\s*\(มหาชน\)|\(มหาชน\)|จำกัด)", n, re.I)
     if m and m.end() >= 6:
         n = n[:m.end()]
@@ -160,6 +161,12 @@ def _clean_name(name):
     while len(toks) > 2 and re.fullmatch(r"[=|~_\-.,:;]+", toks[-1]):
         toks.pop()
     return " ".join(toks).strip(" ,;:|-_'\"")
+
+
+def _is_title(l):
+    """บรรทัดที่เป็นหัวเอกสาร แม้ OCR ทำสระหาย (บเสรจรบเงน = ใบเสร็จรับเงิน)"""
+    sk = re.sub("[\u0e31\u0e33-\u0e3a\u0e47-\u0e4e]", "", l)
+    return bool(re.search(r"เสร.?จ|ภาษ.?อยาง|กา?กบภาษ|ใบกากบ|เบกากบ|รบเงน|รับเงิน", sk)) or bool(re.match(r"\s*[(\[].*[)\]]\W*$", l))
 
 
 def _seller_name(lines):
@@ -173,7 +180,7 @@ def _seller_name(lines):
     for l in head:
         if _ADDR.search(l) and re.search(r"เลขประจำตัว|tax\s*id|ถนน|แขวง", l, re.I):
             break
-        if _BANNER.search(l) or re.search(r"\d", l):
+        if _BANNER.search(l) or _is_title(l) or re.search(r"\d|[:：]", l) or re.match(r"\s*(รายการ|จำนวน|ราคา|ลำดับ|ได้รับ|วันที่|เลขที่|ผู้รับ|ผู้จ่าย|หมายเหตุ)", l):
             continue
         if len(l.replace(" ", "")) >= 4 and _thai_ratio(l) >= 0.8:
             return l
@@ -182,6 +189,8 @@ def _seller_name(lines):
 
 def extract(text, header_text=""):
     cfg = config()
+    text = re.sub("น[\u0e49\u0e4d]{0,2}า(?=มัน)", "น\u0e49\u0e33", text)  # น้ำมัน ที่ OCR ทำ ้/ำ หาย
+    text = re.sub("([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\\1+", r"\1", text)  # OCR ซ้ำวรรณยุกต์/สระ เช่น น้้ำมัน
     t = text.translate(THAI_DIGITS).replace("\u0e4d\u0e32", "\u0e33")  # OCR มักให้ นิคหิต+า แทน สระอำ
     t = re.sub(r"(\d),[ \t]+(\d{3}(?:\.\d{2})?)(?!\d)", r"\1,\2", t)  # OCR มักแทรกช่องว่างหลังจุลภาค "2, 670.00" ทำให้ได้ 670.00
     t = re.sub(r"(?<![\d.,])(\d{1,3})\.(\d{3}\.\d{2})(?!\d)", r"\1,\2", t)  # OCR อ่านจุลภาค 1,150.00 เป็น 1.150.00

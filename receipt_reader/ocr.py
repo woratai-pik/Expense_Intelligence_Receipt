@@ -71,17 +71,38 @@ def preprocess(img):
     return cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 15)
 
 
-def _binarize(img, mode):
+def _strip_rules(g, p):
+    """ลบเส้นตาราง/เส้นขอบยาวต่อเนื่อง (ใบเสร็จแบบฟอร์มมีกรอบตาราง) ที่ทำให้ Tesseract ข้ามทั้งตารางไป
+    เส้นประของสลิปความร้อนมีช่องว่าง จึงไม่ถูกลบ ลบเฉพาะเส้นที่ยาว >= 12% ของความกว้าง/สูงภาพ"""
+    try:
+        bw = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+        H, W = bw.shape
+        hk = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (max(40, int(W * 0.12)), 1)))
+        vk = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(40, int(H * 0.12)))))
+        m = cv2.bitwise_or(hk, vk)
+        if int(m.sum() // 255) < 0.0005 * H * W:
+            return p
+        out = p.copy()
+        out[m > 0] = 255
+        return out
+    except Exception:
+        return p
+
+
+def _binarize(img, mode, strip=False):
+    g = _gray(img)
     if mode == "gray":
-        return _gray(img)
-    if mode == "otsu":
-        return cv2.threshold(_gray(img), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
-    return preprocess(img)
+        p = g
+    elif mode == "otsu":
+        p = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+    else:
+        p = preprocess(img)
+    return _strip_rules(g, p) if strip else p
 
 
-def ocr_image(img, lang="tha+eng", mode="adaptive"):
+def ocr_image(img, lang="tha+eng", mode="adaptive", strip=False):
     """คืน (ข้อความ, รายการคำพร้อม confidence และตำแหน่ง) mode = adaptive | gray | otsu (เตรียมภาพต่างกัน)"""
-    p = _binarize(img, mode)
+    p = _binarize(img, mode, strip)
     cfg = "--psm 6"
     text = pytesseract.image_to_string(p, lang=lang, config=cfg)
     d = pytesseract.image_to_data(p, lang=lang, config=cfg, output_type=pytesseract.Output.DICT)
