@@ -100,11 +100,11 @@ def create_claim(c, user, data, file_bytes, filename, row, extracted, flags, dup
 
 
 def find_duplicate(c, sha, tin, docno, total):
-    r = c.execute("SELECT code FROM claims WHERE sha256=? AND status!='rejected' LIMIT 1", (sha,)).fetchone()
+    r = c.execute("SELECT code FROM claims WHERE sha256=? AND status NOT IN ('rejected','returned') LIMIT 1", (sha,)).fetchone()
     if r:
         return r["code"]
     if tin and docno and total:
-        r = c.execute("SELECT code FROM claims WHERE seller_tax_id=? AND document_no=? AND receipt_total=? AND status!='rejected' LIMIT 1", (tin, docno, total)).fetchone()
+        r = c.execute("SELECT code FROM claims WHERE seller_tax_id=? AND document_no=? AND receipt_total=? AND status NOT IN ('rejected','returned') LIMIT 1", (tin, docno, total)).fetchone()
         if r:
             return r["code"]
     return None
@@ -118,4 +118,27 @@ def decide(c, claim_id, reviewer, decision, note):
     if cur.rowcount == 0:
         raise ValueError("คำขอนี้ถูกดำเนินการไปแล้ว")
     log_event(c, claim_id, reviewer, decision, note)
+    c.commit()
+
+
+def resubmit(c, claim_id, user, category, purpose, claimed, note=""):
+    """พนักงานแก้ไขคำขอที่ถูกส่งกลับ แล้วส่งให้ฝ่ายบัญชีตรวจใหม่ (เฉพาะคำขอของตัวเอง)"""
+    if not category:
+        raise ValueError("ต้องเลือกหมวดค่าใช้จ่าย")
+    try:
+        amt = float(str(claimed).replace(",", ""))
+    except ValueError:
+        raise ValueError("ยอดที่ขอเบิกไม่ถูกต้อง")
+    if amt <= 0:
+        raise ValueError("ยอดที่ขอเบิกต้องมากกว่า 0")
+    r = c.execute("SELECT receipt_total FROM claims WHERE id=? AND user_id=? AND status='returned'", (claim_id, user["id"])).fetchone()
+    if not r:
+        raise ValueError("แก้ไขได้เฉพาะคำขอของตัวเองที่ถูกส่งกลับ")
+    try:
+        diff = f"{amt - float(r['receipt_total']):+.2f}"
+    except (TypeError, ValueError):
+        diff = ""
+    c.execute("UPDATE claims SET category=?,purpose=?,claimed=?,diff=?,status='submitted',reviewer=NULL,review_note=NULL,reviewed_at=NULL WHERE id=?",
+              (category, purpose, f"{amt:.2f}", diff, claim_id))
+    log_event(c, claim_id, user["display_name"], "resubmitted", note or "แก้ไขและส่งใหม่")
     c.commit()
