@@ -16,7 +16,46 @@ def load_images(path):
     img = cv2.imread(path)
     if img is None:
         raise ValueError(f"อ่านไฟล์ภาพไม่ได้: {path}")
-    return [img]
+    return [rectify(img)]
+
+
+def _order(pts):
+    pts = pts.reshape(4, 2).astype("float32")
+    s, d = pts.sum(1), np.diff(pts, axis=1).ravel()
+    return np.array([pts[s.argmin()], pts[d.argmin()], pts[s.argmax()], pts[d.argmax()]], dtype="float32")  # ซ้ายบน ขวาบน ขวาล่าง ซ้ายล่าง
+
+
+def rectify(img):
+    """ภาพถ่าย: หาใบเสร็จ (พื้นที่สว่างผืนใหญ่) ตัดพื้นหลังออกและดัดมุมมองให้ตรง ถ้าหาไม่เจอหรือภาพเต็มกรอบอยู่แล้วคืนภาพเดิม"""
+    try:
+        H, W = img.shape[:2]
+        sc = 800.0 / max(H, W)
+        sm = cv2.resize(img, None, fx=sc, fy=sc, interpolation=cv2.INTER_AREA)
+        g = cv2.GaussianBlur(cv2.cvtColor(sm, cv2.COLOR_BGR2GRAY), (7, 7), 0)
+        _, m = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (25, 25)))
+        cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cs:
+            return img
+        c = max(cs, key=cv2.contourArea)
+        frac = cv2.contourArea(c) / float(sm.shape[0] * sm.shape[1])
+        if frac < 0.15 or frac > 0.92:
+            return img
+        quad = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
+        if len(quad) != 4:
+            quad = cv2.boxPoints(cv2.minAreaRect(c))
+        q = _order(quad) / sc
+        w = int(max(np.linalg.norm(q[0] - q[1]), np.linalg.norm(q[3] - q[2])))
+        h = int(max(np.linalg.norm(q[0] - q[3]), np.linalg.norm(q[1] - q[2])))
+        if w < 200 or h < 200:
+            return img
+        M = cv2.getPerspectiveTransform(q, np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype="float32"))
+        out = cv2.warpPerspective(img, M, (w, h), flags=cv2.INTER_CUBIC)
+        if w > h * 1.1 and frac < 0.92:  # ใบเสร็จตั้งตรงควรสูงกว่ากว้าง ถ้าได้แนวนอนให้ถือว่าจับผิด
+            return img
+        return out
+    except Exception:
+        return img
 
 
 def _gray(img):

@@ -90,6 +90,14 @@ def detect_type(text):
     for name in cfg["priority"]:
         if hits.get(name, 0) >= cfg["types"][name].get("min_hits", 1):
             return name, hits
+    # OCR ไทยมักทำสระ/วรรณยุกต์หายในหัวเอกสารตัวใหญ่ ลองเทียบแบบตัดเครื่องหมายเหนือ/ใต้บรรทัดออกทั้งสองฝั่ง
+    sk = re.sub("[\u0e31\u0e33-\u0e3a\u0e47-\u0e4e]", "", low)
+    if re.search(r"ภาษ.?อยางยอ|ภาษ.?อยาง.?ยอ", sk):
+        return "abbreviated_tax_invoice", hits
+    if re.search(r"กา?กบภาษ|ใบกากบ|เบกากบ", sk):
+        return "full_tax_invoice", hits
+    if re.search(r"เสร.?จ?รบเงน|เสรจรบเงน", sk):
+        return "receipt", hits
     return None, hits
 
 

@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 
 from . import ocr, extract, validate, store, quality
@@ -70,7 +71,70 @@ def read_images(images):
                 ex["fields"]["seller_name"] = dict(nm, value=extract._clean_name(better), source="reread")
         except Exception:
             pass
+    texts, exs = [r[1] for r in runs], [r[3] for r in runs]
+    if len(images) == 1 and len(runs) < len(PASSES) and (ex["fields"].get("seller_name") or ex["line_items"]):
+        done = {r for r in range(len(runs))}
+        for mode in PASSES[len(runs):]:  # รอบที่ข้ามไปเพราะตัวเลขลงตัวแล้ว: อ่านเพิ่มเฉพาะเพื่อโหวตชื่อร้าน/ชื่อรายการ
+            try:
+                t, _w = ocr.ocr_image(images[0], mode=mode)
+                texts.append(t); exs.append(extract.extract(t, header))
+            except Exception:
+                pass
+    _vote_name(ex, texts)
+    _vote_items(ex, exs)
     return text, words, ex
+
+
+_BIZ = re.compile(r"^(?:ร้านอาหาร|ร้าน|บริษัท|บจก\.?|หจก\.?|ห้างหุ้นส่วนจำกัด)\s*")
+_THAI = re.compile(r"[ก-๛]")
+
+
+def _vote_name(ex, texts):
+    """ชื่อร้านมักปรากฏซ้ำ (โลโก้ตัวใหญ่ + บรรทัดชื่อ) ถ้าส่วนชื่อหลักต่างจากข้อความอื่นที่อ่านได้ ให้เลือกตัวสะกดที่ปรากฏบ่อยสุดในทุกรอบ OCR
+    ใช้เมื่อมีตัวเลือกที่ปรากฏซ้ำ >= 2 ครั้งและมากกว่าค่าเดิมเท่านั้น (ไม่แน่ใจ = คงค่าเดิม)"""
+    import difflib, collections
+    nm = ex["fields"].get("seller_name")
+    if not nm:
+        return
+    full = nm["value"]
+    m = _BIZ.match(full)
+    prefix, core = (full[:m.end()], full[m.end():]) if m else ("", full)
+    core = core.strip()
+    if len(core) < 4 or not _THAI.search(core):
+        return
+    cnt = collections.Counter()
+    for t in texts:
+        seen = set()
+        for line in t.splitlines():
+            for n in (len(core) - 1, len(core), len(core) + 1):
+                for i in range(0, max(0, len(line) - n + 1)):
+                    c = line[i:i + n]
+                    if len(_THAI.findall(c)) == n and c[0] not in "\u0e30-\u0e3a\u0e47-\u0e4e" and not re.match("[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]", c) and difflib.SequenceMatcher(None, core, c).ratio() >= 0.78:
+                        seen.add(c)
+        cnt.update(seen)
+    if not cnt:
+        return
+    top = max(cnt.values())
+    best = max((c for c, v in cnt.items() if v == top), key=lambda c: (difflib.SequenceMatcher(None, core, c).ratio(), len(c)))
+    k = top
+    if best != core and k >= 2 and k > cnt.get(core, 0):
+        ex["fields"]["seller_name"] = dict(nm, value=(prefix + best).strip(), source="vote")
+
+
+def _vote_items(ex, all_ex):
+    """ชื่อรายการ: เลือกคำบรรยายที่อ่านเป็นภาษาไทยได้ดีที่สุดจากทุกรอบ โดยจับคู่รายการด้วย (ราคา/หน่วย, จำนวนเงิน) เดียวกัน"""
+    for it in ex["line_items"]:
+        best, bs = it["description"], None
+        for o in all_ex:
+            for j in o["line_items"]:
+                if j["line_amount"] == it["line_amount"] and j.get("unit_price") == it.get("unit_price"):
+                    d = j["description"]
+                    junk = len(re.findall(r"[A-Za-z@~|_=*]", d))
+                    sc = len(_THAI.findall(d)) - 3 * junk
+                    if bs is None or sc > bs:
+                        best, bs = d, sc
+        d = re.sub(r"^[\W\d_]{1,4}\s+", "", best).strip(" ,.;:'\"»«|~-_")
+        it["description"] = d or it["description"]
 
 
 def field_conf(words, ex):
